@@ -177,6 +177,11 @@ ApplicationWindow {
     color: Theme.colors.background
 
     property string mochaSource: ""
+    property bool hmrExplicitErrorVisible: false
+    property bool hmrErrorVisible: hmrExplicitErrorVisible || mochaLoader.status === Loader.Error
+    property string hmrErrorTitle: ""
+    property string hmrErrorMessage: ""
+    property string hmrErrorDetails: ""
 
     onMochaSourceChanged: {
         if (mochaSource !== "") {
@@ -188,6 +193,73 @@ ApplicationWindow {
         id: mochaLoader
         objectName: "mochaLoader"
         anchors.fill: parent
+
+        onStatusChanged: {
+            if (status === Loader.Ready) {
+                mochaShell.hmrExplicitErrorVisible = false
+            } else if (status === Loader.Error) {
+                mochaShell.hmrErrorTitle = "HMR render failed"
+                mochaShell.hmrErrorMessage = "The updated QML could not be rendered. Check terminal logs for native/QML details."
+                if (mochaShell.hmrErrorDetails === "") {
+                    mochaShell.hmrErrorDetails = String(source)
+                }
+            }
+        }
+    }
+
+    Rectangle {
+        visible: hmrErrorVisible
+        z: 9999
+        anchors.top: parent.top
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.margins: 16
+        radius: 12
+        color: "#B91C1C"
+        border.color: "#FCA5A5"
+        border.width: 1
+        implicitHeight: errorColumn.implicitHeight + 24
+
+        Column {
+            id: errorColumn
+            anchors.fill: parent
+            anchors.margins: 12
+            spacing: 8
+
+            Text {
+                text: mochaShell.hmrErrorTitle
+                color: "#FFFFFF"
+                font.pixelSize: 18
+                font.bold: true
+                wrapMode: Text.Wrap
+            }
+
+            Text {
+                text: mochaShell.hmrErrorMessage
+                color: "#FEE2E2"
+                font.pixelSize: 14
+                wrapMode: Text.Wrap
+            }
+
+            Rectangle {
+                width: parent.width
+                color: "#7F1D1D"
+                radius: 8
+                visible: mochaShell.hmrErrorDetails !== ""
+                implicitHeight: errorDetails.implicitHeight + 16
+
+                Text {
+                    id: errorDetails
+                    anchors.fill: parent
+                    anchors.margins: 8
+                    text: mochaShell.hmrErrorDetails
+                    color: "#FDE68A"
+                    font.family: "monospace"
+                    font.pixelSize: 12
+                    wrapMode: Text.WrapAnywhere
+                }
+            }
+        }
     }
 }
 )mocha-shell";
@@ -312,7 +384,8 @@ void qml_engine_set_shell_source(void* engine, const char* qml_data) {
             filePath.toUtf8().constData());
         return;
     }
-
+    e->clearComponentCache();
+    loader->setProperty("source", QUrl());
     loader->setProperty("source", QUrl::fromLocalFile(filePath));
     fprintf(stderr, "[MOCHA DEBUG] Loader source updated to: %s\n", filePath.toUtf8().constData());
 }
@@ -484,16 +557,22 @@ static QMutex g_objMutex;
 static int g_nextObjId = 1;
 static QHash<int, QObject*> g_idToObj;
 static QHash<QObject*, int> g_objToId;
+static QList<int> g_rootIds;
 
-static int registerQmlObj(QObject* obj) {
+static int registerQmlObjUnlocked(QObject* obj) {
     if (!obj) return 0;
-    QMutexLocker lock(&g_objMutex);
     auto it = g_objToId.find(obj);
     if (it != g_objToId.end()) return it.value();
     int id = g_nextObjId++;
     g_idToObj[id] = obj;
     g_objToId[obj] = id;
     return id;
+}
+
+static int registerQmlObj(QObject* obj) {
+    if (!obj) return 0;
+    QMutexLocker lock(&g_objMutex);
+    return registerQmlObjUnlocked(obj);
 }
 
 int qml_get_object_id(void* ptr) {
@@ -526,24 +605,29 @@ void native_qml_register_app_objects(void* enginePtr) {
     if (!e) return;
 
     QMutexLocker lock(&g_objMutex);
+    g_idToObj.clear();
+    g_objToId.clear();
+    g_rootIds.clear();
+    g_nextObjId = 1;
     const auto roots = e->rootObjects();
     for (QObject* root : roots) {
+        int rootId = registerQmlObjUnlocked(root);
+        g_rootIds.append(rootId);
         QList<QObject*> all;
         collectAllQmlObjects(root, all);
         for (QObject* obj : all) {
-            registerQmlObj(obj);
+            registerQmlObjUnlocked(obj);
         }
     }
 }
 
 int native_qml_list_root_objects(int* ids, int max) {
     QMutexLocker lock(&g_objMutex);
-    int n = qMin(g_idToObj.size(), max);
-    int i = 0;
-    for (auto it = g_idToObj.begin(); it != g_idToObj.end() && i < n; ++it, ++i) {
-        ids[i] = it.key();
+    int n = qMin(g_rootIds.size(), max);
+    for (int i = 0; i < n; ++i) {
+        ids[i] = g_rootIds[i];
     }
-    return i; // count
+    return n; // count
 }
 
 int native_qml_list_children(int objId, int* ids, int max) {
@@ -554,7 +638,7 @@ int native_qml_list_children(int objId, int* ids, int max) {
     const auto children = obj->children();
     int n = qMin(children.size(), max);
     for (int i = 0; i < n; i++) {
-        ids[i] = registerQmlObj(children[i]);
+        ids[i] = registerQmlObjUnlocked(children[i]);
     }
     return n;
 }
@@ -615,6 +699,27 @@ void native_qml_set_property(int objId, const char* name, const char* value) {
     }
 
     obj->setProperty(propName, newVal);
+}
+
+void native_qml_set_property_int(int objId, const char* name, int value) {
+    QMutexLocker lock(&g_objMutex);
+    QObject* obj = g_idToObj.value(objId);
+    if (!obj) return;
+    obj->setProperty(name, QVariant(value));
+}
+
+void native_qml_set_property_bool(int objId, const char* name, int value) {
+    QMutexLocker lock(&g_objMutex);
+    QObject* obj = g_idToObj.value(objId);
+    if (!obj) return;
+    obj->setProperty(name, QVariant(value != 0));
+}
+
+void native_qml_set_property_double(int objId, const char* name, double value) {
+    QMutexLocker lock(&g_objMutex);
+    QObject* obj = g_idToObj.value(objId);
+    if (!obj) return;
+    obj->setProperty(name, QVariant(value));
 }
 
 void native_qml_get_all_properties(int objId, char* buf, int max) {

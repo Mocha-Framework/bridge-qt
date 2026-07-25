@@ -56,6 +56,9 @@ const char* native_qml_get_property(int objId, const char* name);
 const char* native_qml_get_type_name(int objId);
 const char* native_qml_get_object_name(int objId);
 void        native_qml_set_property(int objId, const char* name, const char* value);
+void        native_qml_set_property_int(int objId, const char* name, int value);
+void        native_qml_set_property_bool(int objId, const char* name, int value);
+void        native_qml_set_property_double(int objId, const char* name, double value);
 void        native_qml_get_all_properties(int objId, char* buf, int max);
 int         qml_get_object_id(void* ptr);
 
