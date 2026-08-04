@@ -1,10 +1,20 @@
 {
-  "name": "@mocha/bridge-qt",
-  "version": "0.1.0",
+  "name": "@mocha-framework/bridge-qt",
+  "version": "0.1.0-alpha.0",
   "description": "Mocha Bridge Qt - Standalone C++ Qt bridge (MochaPropertyMap, MochaDynamicObject, MochaListModel)",
   "type": "module",
   "scripts": {
     "build": "cmake -B build -S . && cmake --build build",
     "clean": "rm -rf build"
-  }
+  },
+  "main": "index.js",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Mocha-Framework/bridge-qt.git"
+  },
+  "keywords": [],
+  "bugs": {
+    "url": "https://github.com/Mocha-Framework/bridge-qt/issues"
+  },
+  "homepage": "https://github.com/Mocha-Framework/bridge-qt#readme"
 }
